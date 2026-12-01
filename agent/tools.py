@@ -1,10 +1,23 @@
 """toolbox: the functions the model can call, plus their descriptions for the model."""
 import datetime
+import json
+import re
+import uuid
+from pathlib import Path
 from urllib.parse import quote
+
 import requests
 
 TIMEOUT_SECONDS = 10
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+# Appointments created by the agent are written here (one JSON line each). The mock data
+# under DATA_BASE_URL stay untouched; calendar lookups never read this file.
+EVENTS_FILE = Path(__file__).resolve().parent.parent / "var" / "calendar.jsonl"
+
+# THE single place that defines which tools are irreversible. The approval step in loop.py
+# looks at this set and nowhere else.
+IRREVERSIBLE_TOOLS = frozenset({"create_event"})
 
 # This description is the only thing the model sees of the tool.
 TOOLS = [
@@ -118,6 +131,50 @@ TOOLS = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_event",
+            "description": (
+                "Creates a new appointment in the user's calendar (for example a buffer, a "
+                "block of time or a meeting). This is a real and permanent action. Use it only "
+                "when the user explicitly asks to add, block or schedule something. "
+                "Returns created=true and the stored appointment on success."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {
+                        "type": "string",
+                        "description": (
+                            "The day in the format YYYY-MM-DD, e.g. 2026-10-29. "
+                            "Convert other formats such as 29.10.2026 yourself."
+                        ),
+                    },
+                    "start": {
+                        "type": "string",
+                        "description": "Start time in 24-hour format HH:MM, e.g. 17:00.",
+                    },
+                    "end": {
+                        "type": "string",
+                        "description": (
+                            "End time in 24-hour format HH:MM on the same day, later than start. "
+                            "If the user names a duration, calculate it (17:00 + 1 hour = 18:00)."
+                        ),
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Short title of the appointment, e.g. 'Buffer'.",
+                    },
+                    "location": {
+                        "type": "string",
+                        "description": "Optional location. Leave it out if the user named none.",
+                    },
+                },
+                "required": ["date", "start", "end", "title"],
+            },
+        },
+    },
 ]
 
 # helper function
@@ -127,6 +184,11 @@ def _valid_date(date) -> bool:
         return datetime.date.fromisoformat(date).isoformat() == date
     except (TypeError, ValueError):
         return False
+
+
+def _valid_time(value) -> bool:
+    # Strict HH:MM (24 h, zero-padded), so that comparing two times as strings is correct.
+    return isinstance(value, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value) is not None
 
 
 def _fetch_json(url: str, meta: dict) -> dict:
@@ -179,3 +241,58 @@ def get_train_connections(data_base_url: str, origin: str, destination: str, dat
 
 def get_context(data_base_url: str) -> dict:
     return _fetch_json(f"{data_base_url}/context.json", {})
+
+
+# --- create_event (irreversible) -------------------------------------------------------
+
+def _check_event(date, start, end, title, location=None) -> str | None:
+    """Return an error text if the appointment is unusable, otherwise None."""
+    if not _valid_date(date):
+        return "invalid date, expected format YYYY-MM-DD"
+    if not (_valid_time(start) and _valid_time(end)):
+        return "invalid time, expected 24-hour format HH:MM"
+    if end <= start:
+        return "end must be later than start on the same day"
+    if not isinstance(title, str) or not title.strip():
+        return "title must not be empty"
+    if location is not None and not isinstance(location, str):
+        return "location must be text"
+    return None
+
+
+# Checks that run BEFORE the user is asked: there is nothing to approve if the call is invalid.
+ARGUMENT_CHECKS = {"create_event": _check_event}
+
+
+def check_arguments(name: str, args: dict) -> str | None:
+    check = ARGUMENT_CHECKS.get(name)
+    if check is None:
+        return None
+    try:
+        return check(**args)
+    except TypeError as exc:  # missing or unexpected arguments
+        return f"invalid arguments: {exc}"
+
+
+def create_event(data_base_url: str, date, start, end, title, location=None) -> dict:
+    """Append one appointment to var/calendar.jsonl. Always returns a dict and never raises."""
+    error = _check_event(date, start, end, title, location)
+    if error:
+        return {"error": error}
+    # Same fields as the appointments in the mock data.
+    event = {
+        "id": f"local-{uuid.uuid4().hex[:8]}",
+        "date": date,
+        "start": start,
+        "end": end,
+        "all_day": False,
+        "title": title.strip(),
+        "location": location.strip() if location and location.strip() else None,
+    }
+    try:
+        EVENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with EVENTS_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        return {"error": f"could not write the calendar file: {exc}"}
+    return {"created": True, "event": event}

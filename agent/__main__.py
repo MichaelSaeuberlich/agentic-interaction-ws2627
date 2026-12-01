@@ -9,11 +9,11 @@ from agent.loop import run_agent
 def main() -> int:
     task = " ".join(sys.argv[1:]).strip()
     if not task:
-        print('Usage: python -m agent "your question"', file=sys.stderr)
+        print('Usage: CONDITION=preview|direct python -m agent "your question"', file=sys.stderr)
         return 2
 
-    cfg = load_config()
-    logger = RunLogger(cfg.model)
+    cfg = load_config()  # stops with an error if CONDITION is missing or invalid
+    logger = RunLogger(cfg.model, cfg.condition)
     logger.log("user_task", content=task)
     try:
         answer = run_agent(cfg, logger, task)
