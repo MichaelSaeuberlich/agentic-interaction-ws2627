@@ -37,8 +37,6 @@ Every line has the field `condition`. In `preview`, `approval_request` is follow
 A denial is logged as `ok: true` (it is a valid result, like a 404); `ok: false` is for technical errors.
 
 ### Amershi guidelines violated by the approval dialog
-
-DRAFT, please check the numbering and wording against the lecture and make it your own:
-The dialog violates G11 (make clear why the system did what it did): it shows what the agent wants
-to do, but not why it chose these values. It also violates G9 (support efficient correction): the user
+ - G9 (support efficient correction): the user
 can only say yes or no, cannot change e.g. the time in the dialog, and a "no" does not tell the model why.
+ - G11 (make clear why the system did what it did): it shows what the agent wants to do, but not why it chose these values.
