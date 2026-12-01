@@ -2,5 +2,6 @@
 .venv/
 logs/
 var/
+tests/
 __pycache__/
 NOTES.md
